@@ -1,0 +1,52 @@
+[
+  {
+    "q": "How much faster was Hugging Face generate than my own sampling loop?",
+    "sources": ["day16/progress-notes.md"],
+    "heading": "Day 15"
+  },
+  {
+    "q": "Where does the model stop tokens from looking at future positions?",
+    "sources": ["day1-14/04_self_attention.py", "day1-14/06_gpt.py"],
+    "heading": ""
+  },
+  {
+    "q": "What compression ratio did my byte pair encoder reach on Shakespeare?",
+    "sources": ["day16/progress-notes.md", "day16/byte_pair_encoding.py"],
+    "heading": "Topic 6"
+  },
+  {
+    "q": "What happened when I fed the model one more token than it was built for?",
+    "sources": ["day16/progress-notes.md", "day16/context_window.py"],
+    "heading": "Topic 7"
+  },
+  {
+    "q": "Which sampling setting produced the fewest invented words?",
+    "sources": ["day16/progress-notes.md"],
+    "heading": "Sampling"
+  },
+  {
+    "q": "What should I do when git refuses to push my commits?",
+    "sources": ["day16/progress-notes.md"],
+    "heading": "Bugs"
+  },
+  {
+    "q": "How does the tokenizer decide which two pieces to combine next?",
+    "sources": ["day16/byte_pair_encoding.py", "day16/progress-notes.md"],
+    "heading": "Topic 6"
+  },
+  {
+    "q": "How do I choose temperature and top-p when running generation from the terminal?",
+    "sources": ["day1-14/generate.py", "day16/progress-notes.md"],
+    "heading": "Day 15"
+  },
+  {
+    "q": "How much did the long-document recall test cost on Haiku?",
+    "sources": ["day16/progress-notes.md", "day16/needle.py"],
+    "heading": "Topic 7"
+  },
+  {
+    "q": "How did I test whether hidden instructions inside an email could trick the model?",
+    "sources": ["day15/prompt_injection.py", "day16/progress-notes.md"],
+    "heading": "Day 15"
+  }
+]

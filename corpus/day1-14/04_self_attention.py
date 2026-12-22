@@ -1,0 +1,122 @@
+import torch
+import torch.nn as nn
+from torch.nn import functional as F
+
+text = open('input.txt', encoding='utf-8').read()
+
+chars = sorted(set(text))
+vocab_size = len(chars)
+stoi = {c: i for i, c in enumerate(chars)}
+itos = {i: c for c, i in stoi.items()}
+encode = lambda s: [stoi[c] for c in s]
+decode = lambda ids: ''.join(itos[i] for i in ids)
+
+data = torch.tensor(encode(text), dtype=torch.long)
+n = int(0.9 * len(data))
+train_data, val_data = data[:n], data[n:]
+
+block_size = 8
+batch_size = 32
+
+
+def get_batch(split):
+    d = train_data if split == 'train' else val_data
+    ix = torch.randint(len(d) - block_size, (batch_size,))
+    x = torch.stack([d[i:i + block_size] for i in ix])
+    y = torch.stack([d[i + 1:i + block_size + 1] for i in ix])
+    return x, y
+
+
+torch.manual_seed(1337)
+n_embd = 32          # size of each token's vector (C)
+head_size = 16       # size of query, key and value for the one head
+eval_iters = 200
+
+
+class Head(nn.Module):
+    """One head of causal self-attention."""
+
+    def __init__(self, head_size):
+        super().__init__()
+        self.key = nn.Linear(n_embd, head_size, bias=False)
+        self.query = nn.Linear(n_embd, head_size, bias=False)
+        self.value = nn.Linear(n_embd, head_size, bias=False)
+        self.register_buffer('tril', torch.tril(torch.ones(block_size, block_size)))
+
+    def forward(self, x):
+        B, T, C = x.shape
+        k = self.key(x)                                   # [B, T, head_size]
+        q = self.query(x)                                 # [B, T, head_size]
+        wei = q @ k.transpose(-2, -1) * k.shape[-1] ** -0.5   # [B, T, T], scaled scores
+        wei = wei.masked_fill(self.tril[:T, :T] == 0, float('-inf'))   # hide the future
+        wei = F.softmax(wei, dim=-1)                      # each row sums to 1
+        v = self.value(x)                                 # [B, T, head_size]
+        return wei @ v                                    # [B, T, head_size]
+
+
+class AttentionLanguageModel(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.token_embedding_table = nn.Embedding(vocab_size, n_embd)
+        self.position_embedding_table = nn.Embedding(block_size, n_embd)
+        self.sa_head = Head(head_size)
+        self.lm_head = nn.Linear(head_size, vocab_size)
+
+    def forward(self, idx, targets=None):
+        B, T = idx.shape
+        tok_emb = self.token_embedding_table(idx)                       # [B, T, n_embd]
+        pos_emb = self.position_embedding_table(torch.arange(T))        # [T, n_embd]
+        x = tok_emb + pos_emb                                           # [B, T, n_embd]
+        x = self.sa_head(x)                                             # [B, T, head_size]
+        logits = self.lm_head(x)                                        # [B, T, vocab_size]
+        if targets is None:
+            loss = None
+        else:
+            B, T, C = logits.shape
+            loss = F.cross_entropy(logits.view(B * T, C), targets.view(B * T))
+        return logits, loss
+
+    def generate(self, idx, max_new_tokens):
+        for _ in range(max_new_tokens):
+            idx_cond = idx[:, -block_size:]               # the model only sees block_size characters
+            logits, _ = self(idx_cond)
+            probs = F.softmax(logits[:, -1, :], dim=-1)
+            idx_next = torch.multinomial(probs, num_samples=1)
+            idx = torch.cat((idx, idx_next), dim=1)
+        return idx
+
+
+@torch.no_grad()
+def estimate_loss(model):
+    model.eval()
+    out = {}
+    for split in ['train', 'val']:
+        losses = torch.zeros(eval_iters)
+        for k in range(eval_iters):
+            xb, yb = get_batch(split)
+            _, loss = model(xb, yb)
+            losses[k] = loss.item()
+        out[split] = losses.mean().item()
+    model.train()
+    return out
+
+
+if __name__ == '__main__':
+    model = AttentionLanguageModel()
+    xb, yb = get_batch('train')
+    logits, loss = model(xb, yb)
+    print(logits.shape, loss.item())              # [32, 8, 65]
+
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+    for step in range(5000):
+        if step % 500 == 0:
+            losses = estimate_loss(model)
+            print(f"step {step}: train {losses['train']:.4f}, val {losses['val']:.4f}")
+        xb, yb = get_batch('train')
+        _, loss = model(xb, yb)
+        optimizer.zero_grad(set_to_none=True)
+        loss.backward()
+        optimizer.step()
+
+    start = torch.zeros((1, 1), dtype=torch.long)
+    print(decode(model.generate(start, 300)[0].tolist()))

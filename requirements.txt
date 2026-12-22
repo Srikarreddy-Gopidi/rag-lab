@@ -1,0 +1,7 @@
+numpy
+sentence-transformers
+anthropic
+python-dotenv
+faiss-cpu
+psycopg[binary]
+pgvector

@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+.env
+.DS_Store
+.ipynb_checkpoints/
+
+# built by scripts/build_index.py; rebuild instead of committing
+index/
+
+# answer logs from evals/check_answers.py
+evals/logs/
