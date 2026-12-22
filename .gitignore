@@ -11,3 +11,4 @@ index/
 
 # answer logs from evals/check_answers.py
 evals/logs/
+*.egg-info/

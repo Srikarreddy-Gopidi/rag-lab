@@ -22,14 +22,16 @@ per question:  question → embed → score every chunk → top 5 → prompt →
 | `corpus/` | A frozen snapshot of the documents being searched |
 | `docs/` | Images |
 
-Everything runs from the repo root with `python -m`, so imports like `from rag.retrieve import retrieve` work from any script.
+After `pip install -e .`, any script can be run by its path or with an editor's Run button. Without it, run from the repo root with `python -m`, e.g. `python -m experiments.day19_hnsw`.
 
 ## Setup
 
 ```bash
 python -m venv .venv
 source .venv/bin/activate
+pip install --upgrade pip
 pip install -r requirements.txt
+pip install -e .          # makes rag/, experiments/, scripts/ and evals/ importable from anywhere
 ```
 
 `scripts/ask.py` and `evals/check_answers.py` call the Claude API and read `ANTHROPIC_API_KEY` from a `.env` file in the repo root (not tracked by git). The pgvector experiments also need Docker.
@@ -89,6 +91,8 @@ Exact search scores the question against every chunk. That's instant for 209 chu
 | `experiments/day19_load_pg.py` | Load the chunks into Postgres with pgvector, one row per chunk |
 | `experiments/day19_search_pg.py` | Search in SQL, compare with NumPy, try a file filter |
 | `experiments/day19_index_pg.py` | Add an HNSW index inside Postgres and show what happens to filtered searches |
+| `experiments/day19_recall_curve.py` | Sweep nprobe and ef, plot recall@5 against cost for both methods, and find the cheapest setting for each target recall |
+| `experiments/day19_filtered_recall.py` | Recall of filtered pgvector searches against the exact filtered answer, with and without the iterative scan |
 
 "Found" = how many of the exact top 5 the fast search also returned, averaged over 11 questions.
 
@@ -105,6 +109,19 @@ Exact search scores the question against every chunk. That's instant for 209 chu
 - **At the same amount of work, HNSW finds more** (4.6 vs 4.1 at about 85 dot products), because it can keep hopping from a so-so start. It costs more memory and builds more slowly.
 - At 209 chunks none of this saves much, and NumPy exact search is the right tool. ANN pays off at millions of chunks.
 
+### Same recall, or same speed?
+
+A fair comparison holds one thing fixed. `day19_recall_curve.py` runs each method across its whole dial and draws recall against cost (distance calculations; at 209 chunks, wall-clock time is mostly noise).
+
+![Recall vs cost](docs/recall_curve.png)
+
+| Target recall | IVF | HNSW |
+| --- | --- | --- |
+| 0.9 | ~132 checks (nprobe 5) | ~87 checks (ef 10) |
+| 1.0 | 217, all shelves (more than exact search's 209) | 180 (ef 50) |
+
+At the same recall, HNSW checks about a third fewer chunks. One catch: FAISS builds the HNSW graph with several threads, so results changed between runs (ef 5 gave 0.89, then 0.73) until the build was pinned to one thread with `faiss.omp_set_num_threads(1)`.
+
 ### The filter trap
 
 With no index, Postgres checks every row, so results match NumPy exactly. With an HNSW index, the graph picks candidates first and the `WHERE` filter runs after. The BPE question, filtered to `day1-14/` files (which contain no BPE):
@@ -115,7 +132,16 @@ With no index, Postgres checks every row, so results match NumPy exactly. With a
 | 10 | relaxed_order | 5, same scores as exact search (top 0.272) |
 | 40 | off | 5, but only because 40 is a big slice of 209 rows |
 
-With ANN plus filters, always check how many results came back. The iterative scan, which keeps searching until enough rows pass the filter, is the real fix.
+Counting results isn't enough, so `day19_filtered_recall.py` also measures recall against the exact filtered answer, over 33 searches (11 questions × 3 folder filters):
+
+| `hnsw.ef_search` | Iterative scan off: returned / recall / empty | Iterative scan on |
+| --- | --- | --- |
+| 10 | 2.6 / 0.52 / 7 of 33 | 5.0 / 0.99 / 0 |
+| 20 | 3.7 / 0.74 / 4 | 5.0 / 0.99 / 0 |
+| 40 | 4.4 / 0.87 / 1 | 5.0 / 0.99 / 0 |
+| 100 | 5.0 / 1.00 / 0 | 5.0 / 1.00 / 0 |
+
+The graph doesn't know about the filter, so its candidates are often ones the filter throws away. With the iterative scan off, recall drops quietly, with no error. Whatever comes back is right, there's just too little of it. The iterative scan keeps searching until enough rows pass. A raised `ef_search` only works here because 100 is half of 209 rows.
 
 ```bash
 docker run -d --name pgvec -e POSTGRES_HOST_AUTH_METHOD=trust -p 5432:5432 pgvector/pgvector:pg17
@@ -124,6 +150,8 @@ python -m experiments.day19_hnsw
 python -m experiments.day19_load_pg
 python -m experiments.day19_search_pg
 python -m experiments.day19_index_pg
+python -m experiments.day19_recall_curve
+python -m experiments.day19_filtered_recall
 ```
 
 `POSTGRES_HOST_AUTH_METHOD=trust` turns off the password, which is only safe for a database on your own laptop.
