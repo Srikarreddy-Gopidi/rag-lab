@@ -1,8 +1,8 @@
 # rag-lab
 
-Retrieval-augmented generation (RAG) built step by step: chunking, embeddings, search, cited answers with Claude, evaluation, and vector search with IVF, HNSW and pgvector.
+Retrieval-augmented generation (RAG) built step by step: chunking, embeddings, search, cited answers with Claude, evaluation, vector search with IVF, HNSW and pgvector, and hybrid search with reranking.
 
-The documents it searches are the code and notes from my [mini-gpt](https://github.com/Srikarreddy-Gopidi/mini-gpt) project, a GPT built from scratch. So you can ask it things like "Why was my git push rejected?" or "What compression did my BPE tokenizer reach?" and get an answer that cites the exact chunk it came from.
+The documents it searches are the code and notes from my [mini-gpt](https://github.com/Srikarreddy-Gopidi/mini-gpt) project, a GPT built from scratch. So you can ask it things like "Why was my git push rejected?" or "What compression did my BPE tokenizer reach?" and get an answer that cites the exact chunk it came from. Hybrid search and reranking are measured on [SciFact](https://huggingface.co/datasets/BeIR/scifact), a public set of 5,183 science abstracts with an answer key.
 
 ```
 once:          corpus/ → clean → chunk → dedup → embed → index/
@@ -15,10 +15,10 @@ per question:  question → embed → score every chunk → top 5 → prompt →
 
 | Folder | What's in it |
 | --- | --- |
-| `rag/` | The reusable pipeline: `load`, `chunking`, `index`, `retrieve`, `prompt`, `answer`, and `config` for paths and settings |
+| `rag/` | The reusable pipeline: `load`, `chunking`, `index`, `retrieve`, `prompt`, `answer`, and `config` for paths and settings. Also the Day 20 parts: `scifact`, `bm25`, `hybrid`, `rerank` |
 | `scripts/` | `build_index.py` (build the index) and `ask.py` (ask a question) |
 | `evals/` | Labelled questions, Hit@3, answer checks, index checks |
-| `experiments/` | One-off studies, named by day: chunking, token limits, IVF, HNSW, pgvector |
+| `experiments/` | One-off studies, named by day: chunking, token limits, IVF, HNSW, pgvector, hybrid search, reranking |
 | `corpus/` | A frozen snapshot of the documents being searched |
 | `docs/` | Images |
 
@@ -155,6 +155,71 @@ python -m experiments.day19_filtered_recall
 ```
 
 `POSTGRES_HOST_AUTH_METHOD=trust` turns off the password, which is only safe for a database on your own laptop.
+
+## Hybrid search and reranking (Day 20)
+
+Search by meaning can miss exact terms, and search by words can miss synonyms. Hybrid search runs both and merges the results, then a slower model rereads the best ones.
+
+```
+claim → meaning search (MiniLM) → ranked list ┐
+                                              ├→ merge by position → top 20 → reranker → final order
+claim → word search (BM25)      → ranked list ┘
+```
+
+10 questions over 209 chunks were too few to compare methods, so this part uses SciFact: 5,183 abstracts and 300 test claims, each labelled with the abstracts that support or contradict it. One claim is worth 0.33%, not 10%.
+
+| File | What it does |
+| --- | --- |
+| `rag/scifact.py` | Load the abstracts, the claims and the answer key |
+| `rag/bm25.py` | Word search from scratch: rare words count more, repeats count less and less, short documents get a small boost |
+| `rag/hybrid.py` | Merge ranked lists with reciprocal rank fusion: `1 / (60 + rank)` points from each list, added up |
+| `rag/rerank.py` | A cross-encoder (`ms-marco-MiniLM-L6-v2`) reads the claim and each abstract together and reorders them |
+| `experiments/day20_dense.py` | Meaning search alone, the baseline |
+| `experiments/day20_sparse.py` | Word search alone, and which claims each search finds |
+| `experiments/day20_hybrid.py` | Both merged, and what merging keeps and loses |
+| `experiments/day20_rerank.py` | Rerank hybrid's top 20, with timing |
+| `experiments/day20_check.py` | Do the results survive other settings? |
+
+Hit@k = the share of the 300 claims with at least one correct abstract in the top k.
+
+| | Meaning | Words | Hybrid | Hybrid + reranker |
+| --- | --- | --- | --- | --- |
+| Hit@1 | 0.503 | 0.543 | 0.527 | **0.577** |
+| Hit@5 | 0.753 | 0.740 | **0.770** | 0.757 |
+| Hit@10 | 0.793 | 0.800 | **0.840** | 0.830 |
+
+- **The two searches tie, but miss different claims.** In the top 10, both found 214, only meaning search found 24, only word search found 26, and neither found 36. That gap is what merging can use.
+- **Merging decides who's on the shortlist.** Hybrid kept all 214 shared finds and gained 5 that neither search had in its top 10, but dropped 17 that only one search had found.
+- **Reranking decides who's first.** It can't add anything: Hit@20 is 0.880 before and after. It takes about 400 ms per claim on a laptop CPU for 20 abstracts, and it didn't improve Hit@5 or Hit@10.
+
+### What could fool me?
+
+The 60 in the merge and the 20 abstracts to rerank were picked without testing, so `day20_check.py` tries others.
+
+| Merge constant | 1 | 10 | 60 | 200 |
+| --- | --- | --- | --- | --- |
+| Hybrid Hit@10 | 0.857 | 0.863 | 0.840 | 0.833 |
+
+| Abstracts reranked | Hit@1 | Moved into first place | Knocked out of first place |
+| --- | --- | --- | --- |
+| 10 | 0.570 | 31 | 18 |
+| 20 | 0.577 | 33 | 18 |
+| 50 | 0.580 | 35 | 19 |
+
+- Hybrid beats either search alone (about 0.80) at every setting, so the gain isn't a lucky pick.
+- The reranker's gain is a net figure: it fixes 33 claims and breaks 18.
+- 10 scored best in the merge, but I kept 60. Choosing a setting on the same claims used to report the score would flatter the result. The fair way is to tune on SciFact's train claims and run the test claims once.
+
+```bash
+python -m rag.bm25                      # toy example, 4 tiny documents
+python -m experiments.day20_dense       # the first run embeds the abstracts and saves them in index/
+python -m experiments.day20_sparse
+python -m experiments.day20_hybrid
+python -m experiments.day20_rerank      # about 2 minutes on CPU
+python -m experiments.day20_check       # about 5 minutes on CPU
+```
+
+The reranker runs on the CPU because it ran out of memory on the Mac's GPU. `scripts/ask.py` still uses meaning search only; hybrid search isn't connected to it yet.
 
 ## Not tracked by git
 

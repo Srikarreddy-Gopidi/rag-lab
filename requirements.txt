@@ -6,3 +6,4 @@ faiss-cpu
 psycopg[binary]
 pgvector
 matplotlib
+datasets
