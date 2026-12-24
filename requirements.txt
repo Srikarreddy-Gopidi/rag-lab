@@ -8,3 +8,4 @@ pgvector
 matplotlib
 datasets
 tqdm
+torch

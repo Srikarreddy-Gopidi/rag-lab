@@ -1,8 +1,8 @@
 # rag-lab
 
-Retrieval-augmented generation (RAG) built step by step: chunking, embeddings, search, cited answers with Claude, evaluation, vector search with IVF, HNSW and pgvector, and hybrid search with reranking.
+Retrieval-augmented generation (RAG) built step by step: chunking, embeddings, search, cited answers with Claude, evaluation, vector search with IVF, HNSW and pgvector, hybrid search with reranking, and retrieval metrics (recall, precision, MRR).
 
-The documents it searches are the code and notes from my [mini-gpt](https://github.com/Srikarreddy-Gopidi/mini-gpt) project, a GPT built from scratch. So you can ask it things like "Why was my git push rejected?" or "What compression did my BPE tokenizer reach?" and get an answer that cites the exact chunk it came from. Hybrid search and reranking are measured on [SciFact](https://huggingface.co/datasets/BeIR/scifact), a public set of 5,183 science abstracts with an answer key.
+The documents it searches are the code and notes from my [mini-gpt](https://github.com/Srikarreddy-Gopidi/mini-gpt) project, a GPT built from scratch. So you can ask it things like "Why was my git push rejected?" or "What compression did my BPE tokenizer reach?" and get an answer that cites the exact chunk it came from. Hybrid search and reranking are measured on [SciFact](https://huggingface.co/datasets/BeIR/scifact), a public set of 5,183 science abstracts with an answer key, and checked again on [FiQA](https://huggingface.co/datasets/BeIR/fiqa), 57,638 finance documents.
 
 ```
 once:          corpus/ → clean → chunk → dedup → embed → index/
@@ -17,8 +17,8 @@ per question:  question → embed → score every chunk → top 5 → prompt →
 | --- | --- |
 | `rag/` | The reusable pipeline: `load`, `chunking`, `index`, `retrieve`, `prompt`, `answer`, and `config` for paths and settings. Also the Day 20 parts: `scifact`, `bm25`, `hybrid`, `rerank` |
 | `scripts/` | `build_index.py` (build the index) and `ask.py` (ask a question) |
-| `evals/` | Labelled questions, Hit@3, answer checks, index checks |
-| `experiments/` | One-off studies, named by day: chunking, token limits, IVF, HNSW, pgvector, hybrid search, reranking |
+| `evals/` | Labelled questions, Hit@3, retrieval metrics (`metrics.py`), answer checks, index checks |
+| `experiments/` | One-off studies, named by day: chunking, token limits, IVF, HNSW, pgvector, hybrid search, reranking, retrieval metrics |
 | `corpus/` | A frozen snapshot of the documents being searched |
 | `docs/` | Images |
 
@@ -170,7 +170,7 @@ claim → word search (BM25)      → ranked list ┘
 
 | File | What it does |
 | --- | --- |
-| `rag/scifact.py` | Load the abstracts, the claims and the answer key |
+| `rag/scifact.py` | Load the abstracts, the claims and the answer key (`load_beir` loads any BEIR set by name) |
 | `rag/bm25.py` | Word search from scratch: rare words count more, repeats count less and less, short documents get a small boost |
 | `rag/hybrid.py` | Merge ranked lists with reciprocal rank fusion: `1 / (60 + rank)` points from each list, added up |
 | `rag/rerank.py` | A cross-encoder (`ms-marco-MiniLM-L6-v2`) reads the claim and each abstract together and reorders them |
@@ -208,7 +208,7 @@ The 60 in the merge and the 20 abstracts to rerank were picked without testing, 
 
 - Hybrid beats either search alone (about 0.80) at every setting, so the gain isn't a lucky pick.
 - The reranker's gain is a net figure: it fixes 33 claims and breaks 18.
-- 10 scored best in the merge, but I kept 60. Choosing a setting on the same claims used to report the score would flatter the result. The fair way is to tune on SciFact's train claims and run the test claims once.
+- 10 scored best in the merge, but I kept 60. Choosing a setting on the same claims used to report the score would flatter the result. The fair way is to tune on SciFact's train claims and run the test claims once, which is what Day 21 does.
 
 ```bash
 python -m rag.bm25                      # toy example, 4 tiny documents
@@ -220,6 +220,71 @@ python -m experiments.day20_check       # about 5 minutes on CPU
 ```
 
 The reranker runs on the CPU because it ran out of memory on the Mac's GPU. `scripts/ask.py` still uses meaning search only; hybrid search isn't connected to it yet.
+
+## Retrieval metrics (Day 21)
+
+Hit@k gives the same tick for finding one correct document or all of them, and doesn't care about order inside the top k. Three metrics fill those gaps. Each is worked out per question, then averaged.
+
+| Metric | Question it answers | How |
+| --- | --- | --- |
+| Recall@k | How much of what's correct did I find? | correct in top k / all correct |
+| Precision@k | How much of what I returned is correct? | correct in top k / k |
+| MRR@k | How high is the first correct result? | 1 / its place, or 0 if it isn't in the top k |
+
+| File | What it does |
+| --- | --- |
+| `evals/metrics.py` | The three metrics from scratch, with small examples checked by hand |
+| `experiments/day21_metrics.py` | Score the four Day 20 searches |
+| `experiments/day21_tune_c.py` | Choose the merge constant on SciFact's 809 train claims, then check it on test |
+| `experiments/day21_compare.py` | Count the claims the new constant helps and hurts |
+| `experiments/day21_fiqa.py` | Repeat the comparison on FiQA |
+
+### SciFact (300 test claims)
+
+| | Recall@10 | Recall@20 | Precision@10 | MRR@10 |
+| --- | --- | --- | --- | --- |
+| Meaning | 0.783 | 0.837 | 0.088 | 0.605 |
+| Words | 0.782 | 0.823 | 0.087 | 0.634 |
+| Hybrid | **0.825** | **0.869** | **0.093** | 0.638 |
+| Hybrid + reranker | 0.814 | **0.869** | 0.091 | **0.658** |
+
+- **Merging improves the catch, reranking improves the order.** The reranker raises MRR but can't change recall@20, because it only reorders those 20. Recall@10 drops slightly, since a few correct abstracts slip below place 10.
+- **Precision@10 says little here.** Most claims have one correct abstract, so even a perfect search averages only about 0.11.
+
+### Choosing the merge constant fairly
+
+Picked by recall@20 on the train claims, because the merge's job is to fill the 20 places the reranker reads.
+
+| Merge constant | 1 | 5 | 10 | 20 | 60 | 100 | 200 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Train recall@20 | 0.884 | 0.887 | 0.891 | **0.896** | 0.886 | 0.881 | 0.878 |
+
+On the test claims, 20 scores 0.893 and 60 scores 0.869. An average can hide a lot, so `day21_compare.py` counts claim by claim: 20 is better on 8, worse on 0 and the same on 292. The gain is small but consistent.
+
+### Does it hold on other data? (FiQA, 648 questions)
+
+| | Recall@10 | Recall@20 | Precision@10 | MRR@10 |
+| --- | --- | --- | --- | --- |
+| Meaning | 0.441 | 0.520 | **0.104** | **0.445** |
+| Words | 0.300 | 0.360 | 0.067 | 0.289 |
+| Hybrid, constant 60 | 0.431 | 0.520 | 0.099 | 0.420 |
+| Hybrid, constant 20 | **0.448** | **0.534** | 0.103 | 0.428 |
+
+- **Hybrid isn't always better.** Meaning search is far ahead of word search on FiQA, probably because people ask in everyday words that the answers don't repeat. The merge trusts both lists equally, so the weaker one drags MRR down.
+- **20 still beats 60**, on 47 questions against 26, a less clear win than on SciFact.
+- **Measure on data that looks like yours.** The best search on one dataset wasn't the best on the other. The reranker hasn't been tried on FiQA yet.
+
+`merge()` still defaults to 60, so the Day 20 numbers can be reproduced.
+
+```bash
+python -m evals.metrics                 # small examples
+python -m experiments.day21_metrics     # about 2 minutes, nearly all of it reranking
+python -m experiments.day21_tune_c
+python -m experiments.day21_compare
+python -m experiments.day21_fiqa        # the first run embeds 57,638 documents, about 5 minutes on CPU
+```
+
+Embedding FiQA ran out of memory on the Mac's GPU, so it runs on the CPU, in pieces of 5,000 documents that are saved as they finish. After a crash, the same command carries on from the last finished piece.
 
 ## Not tracked by git
 

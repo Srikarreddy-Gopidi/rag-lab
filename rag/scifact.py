@@ -1,10 +1,11 @@
 from datasets import load_dataset
 
 
-def load_scifact():
-    corpus = load_dataset("BeIR/scifact", "corpus", split="corpus")
-    queries = load_dataset("BeIR/scifact", "queries", split="queries")
-    labels = load_dataset("BeIR/scifact-qrels", split="test")
+def load_beir(name, split="test"):
+    """Load any BEIR dataset by name, e.g. "scifact" or "fiqa"."""
+    corpus = load_dataset(f"BeIR/{name}", "corpus", split="corpus")
+    queries = load_dataset(f"BeIR/{name}", "queries", split="queries")
+    labels = load_dataset(f"BeIR/{name}-qrels", split=split)
 
     docs = {row["_id"]: row["title"] + "\n" + row["text"] for row in corpus}
     all_questions = {row["_id"]: row["text"] for row in queries}
@@ -21,16 +22,5 @@ def load_scifact():
     return docs, questions, answers
 
 
-if __name__ == "__main__":
-    docs, questions, answers = load_scifact()
-    print("documents:", len(docs))
-    print("questions:", len(questions))
-    print("labels:   ", sum(len(a) for a in answers.values()))
-
-    for ids in answers.values():
-        assert ids <= docs.keys()   # every answer really exists
-
-    q_id = next(iter(questions))
-    print("\nQ:", questions[q_id])
-    for d_id in answers[q_id]:
-        print("A:", docs[d_id][:300])
+def load_scifact(split="test"):
+    return load_beir("scifact", split)
